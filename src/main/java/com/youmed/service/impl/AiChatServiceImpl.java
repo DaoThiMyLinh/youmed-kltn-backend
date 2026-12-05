@@ -312,7 +312,7 @@ public class AiChatServiceImpl implements AiChatService {
         });
         // Priority 4: Tim mạch
         keywordMap.put("Tim mạch", new String[]{
-                "nhồi máu cơ tim", "mạch vành", "huyết áp cao", "tăng huyết áp", "huyết áp", 
+                "nhồi máu cơ tim", "đau thắt ngực", "mạch vành", "huyết áp cao", "tăng huyết áp", "huyết áp",
                 "đau ngực", "hồi hộp", "nhịp tim", "tim đập nhanh", "tim"
         });
         // Priority 5: Thần kinh
@@ -326,8 +326,8 @@ public class AiChatServiceImpl implements AiChatService {
         });
         // Priority 7: Cơ xương khớp
         keywordMap.put("Cơ xương khớp", new String[]{
-                "thoái hóa khớp", "viêm khớp", "cột sống", "đầu gối", "khớp gối", "đau lưng", 
-                "thoát vị đĩa đệm", "thoái hóa", "gút", "gout", "xương", "khớp", "lưng"
+                "thoái hóa khớp", "thoát vị đĩa đệm", "đau thắt lưng", "viêm khớp", "cột sống", "đầu gối", "khớp gối", "đau lưng",
+                "thoái hóa", "gút", "gout", "xương", "khớp", "lưng"
         });
         // Priority 8: Nhi khoa
         keywordMap.put("Nhi khoa", new String[]{
@@ -347,11 +347,11 @@ public class AiChatServiceImpl implements AiChatService {
         });
         // Priority 12: Sản phụ khoa
         keywordMap.put("Sản phụ khoa", new String[]{
-                "kinh nguyệt", "buồng trứng", "phụ khoa", "u xơ", "mang thai", "thai", "sinh"
+                "rối loạn kinh nguyệt", "kinh nguyệt", "trễ kinh", "chậm kinh", "buồng trứng", "phụ khoa", "u xơ", "mang thai", "thai", "sinh"
         });
         // Priority 13: Nội khoa chung
         keywordMap.put("Nội khoa", new String[]{
-                "ngộ độc thực phẩm", "ngộ độc", "suy nhược", "sốt cao", "sốt nhẹ", "mệt mỏi", "sốt"
+                "khám sức khỏe tổng quát", "sức khỏe tổng quát", "ngộ độc thực phẩm", "ngộ độc", "suy nhược", "sốt cao", "sốt nhẹ", "mệt mỏi", "sốt"
         });
 
         Specialty bestSpecialty = null;
