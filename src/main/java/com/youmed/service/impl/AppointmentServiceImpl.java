@@ -25,11 +25,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
-import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
@@ -49,6 +49,12 @@ public class AppointmentServiceImpl implements AppointmentService {
     private final com.youmed.repository.DoctorReviewRepository doctorReviewRepository;
 
     private final JdbcTemplate jdbcTemplate;
+
+    @Value("${app.checkin.time-constraint-enabled:false}")
+    private boolean checkInTimeConstraintEnabled;
+
+    @Value("${app.checkin.early-minutes:30}")
+    private int checkInEarlyMinutes;
 
     @PostConstruct
     public void cleanupOldCancelledAppointments() {
@@ -379,6 +385,23 @@ public class AppointmentServiceImpl implements AppointmentService {
 
         if (appointment.getStatus() != AppointmentStatus.PENDING && appointment.getStatus() != AppointmentStatus.CONFIRMED) {
             throw new BadRequestException("Can only check in PENDING or CONFIRMED appointments");
+        }
+
+        if (checkInTimeConstraintEnabled && appointment.getAppointmentTime() != null) {
+            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime aptTime = appointment.getAppointmentTime();
+            LocalDateTime earliestCheckIn = aptTime.minusMinutes(checkInEarlyMinutes);
+
+            if (now.isBefore(earliestCheckIn)) {
+                String openTimeStr = earliestCheckIn.format(DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy"));
+                throw new BadRequestException(
+                        "Chưa đến giờ check-in. Chỉ có thể check-in trước giờ khám tối đa "
+                                + checkInEarlyMinutes + " phút (từ " + openTimeStr + ")."
+                );
+            }
+            if (now.isAfter(aptTime)) {
+                throw new BadRequestException("Đã quá giờ hẹn khám, không thể check-in.");
+            }
         }
 
         appointment.setStatus(AppointmentStatus.CHECKED_IN);
