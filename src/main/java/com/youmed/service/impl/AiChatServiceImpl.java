@@ -12,6 +12,7 @@ import com.youmed.entity.Symptom;
 import com.youmed.entity.TimeSlot;
 import com.youmed.entity.User;
 import com.youmed.enums.AppointmentStatus;
+import com.youmed.enums.Role;
 import com.youmed.repository.AppointmentRepository;
 import com.youmed.repository.DoctorRepository;
 import com.youmed.repository.MedicalRecordRepository;
@@ -31,9 +32,11 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
+import java.text.Normalizer;
 import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -59,6 +62,11 @@ public class AiChatServiceImpl implements AiChatService {
         String userMsg = (request.getMessage() != null) ? request.getMessage().trim() : "";
         String lowerMsg = userMsg.toLowerCase();
 
+        // 0. HIGHEST PRIORITY: Self-harm / Suicide Crisis Safety Guard
+        if (isSelfHarmOrCrisisQuery(lowerMsg)) {
+            return buildCrisisSupportResponse();
+        }
+
         // 1. Fetch live Master Data from Database
         List<Specialty> allSpecialties = specialtyRepository.findAll();
         List<Doctor> allDoctors = doctorRepository.findByActiveWithCorrectRole(true, Pageable.unpaged()).getContent();
@@ -69,6 +77,7 @@ public class AiChatServiceImpl implements AiChatService {
 
         LocalDate targetDate = parseTargetDate(lowerMsg);
         Boolean isMorning = parseIsMorning(lowerMsg);
+        LocalTime targetTime = parseTargetTime(lowerMsg, isMorning);
 
         // 2. Detect Appointment / Medical History Inquiry (Lịch đã hẹn, lịch đã khám, lịch khám của tôi, đơn thuốc...)
         if (isAppointmentQuery(lowerMsg)) {
@@ -84,7 +93,16 @@ public class AiChatServiceImpl implements AiChatService {
 
             boolean matchDoctor = lowerMsg.contains(doctorName) || (cleanName.length() >= 5 && lowerMsg.contains(cleanName));
             if (!matchDoctor && givenName.length() >= 2) {
-                boolean isSpecialtyWord = givenName.equals("khoa") && (lowerMsg.contains("chuyên khoa") || lowerMsg.contains("phụ khoa") || lowerMsg.contains("nội khoa") || lowerMsg.contains("nhi khoa") || lowerMsg.contains("đa khoa"));
+                boolean isSpecialtyWord = false;
+                if (givenName.equals("khoa")) {
+                    isSpecialtyWord = lowerMsg.contains("chuyên khoa") || lowerMsg.contains("phụ khoa")
+                            || lowerMsg.contains("nội khoa") || lowerMsg.contains("nhi khoa")
+                            || lowerMsg.contains("đa khoa") || lowerMsg.contains("ngoại khoa")
+                            || lowerMsg.contains("nam khoa") || lowerMsg.contains("nha khoa")
+                            || lowerMsg.contains("các bác sĩ") || lowerMsg.contains("những bác sĩ")
+                            || allSpecialties.stream().anyMatch(s -> s.getName() != null
+                                    && lowerMsg.contains("khoa " + s.getName().toLowerCase()));
+                }
                 boolean isGenderWord = givenName.equals("nam") && (lowerMsg.contains("bác sĩ nam") || lowerMsg.contains("bs nam"));
                 if (!isSpecialtyWord && !isGenderWord) {
                     Pattern p = Pattern.compile("\\b(bác sĩ|bs|dr)\\s+(?:thạc sĩ|tiến sĩ)?\\s*" + Pattern.quote(givenName) + "\\b");
@@ -96,7 +114,7 @@ public class AiChatServiceImpl implements AiChatService {
 
             if (matchDoctor) {
                 if (targetDate != null) {
-                    return buildDoctorScheduleResponse(doc, targetDate, isMorning, currencyFormat);
+                    return buildDoctorScheduleResponse(doc, targetDate, isMorning, targetTime, currencyFormat);
                 }
                 return buildDoctorDetailResponse(doc, currencyFormat);
             }
@@ -180,6 +198,11 @@ public class AiChatServiceImpl implements AiChatService {
             return buildDoctorByGenderResponse(isFemalePref, matchedSpecialty, matchedSymptom, targetDate, isMorning, allDoctors, currencyFormat);
         }
 
+        // 9.5 Fast-path live schedule lookup when user explicitly specifies both specialty and target date
+        if (matchedSpecialty != null && targetDate != null) {
+            return buildScheduleBookingResponse(userMsg, matchedSpecialty, matchedSymptom, targetDate, isMorning, targetTime, allDoctors, currencyFormat);
+        }
+
         // 10. PRIMARY MEDICAL TRIAGE: AI Clinical Intelligence via Gemini
         // Dynamically determines the best specialty among YouMed's 13 departments without relying on brittle regex!
         if (geminiAiService != null && geminiAiService.isAvailable()) {
@@ -187,6 +210,18 @@ public class AiChatServiceImpl implements AiChatService {
                     userMsg, matchedSpecialty, allSpecialties, allDoctors
             );
             if (result != null && result.advice() != null && !result.advice().isBlank()) {
+                if ("__CRISIS__".equalsIgnoreCase(result.specialtyName())) {
+                    return AiChatResponse.builder()
+                            .reply(result.advice())
+                            .intent("CRISIS_SUPPORT")
+                            .quickSuggestions(List.of(
+                                    "Hotline hỗ trợ: 1900 1234",
+                                    "Địa chỉ phòng khám YouMed",
+                                    "Tìm bác sĩ chuyên khoa Thần kinh"
+                            ))
+                            .build();
+                }
+
                 Specialty chosenSpec = matchedSpecialty;
                 if (chosenSpec == null && result.specialtyName() != null && !result.specialtyName().isBlank()) {
                     for (Specialty s : allSpecialties) {
@@ -209,7 +244,7 @@ public class AiChatServiceImpl implements AiChatService {
                 }
 
                 if (targetDate != null && chosenSpec != null) {
-                    return buildScheduleBookingResponse(userMsg, chosenSpec, matchedSymptom, targetDate, isMorning, allDoctors, currencyFormat);
+                    return buildScheduleBookingResponse(userMsg, chosenSpec, matchedSymptom, targetDate, isMorning, targetTime, allDoctors, currencyFormat);
                 }
 
                 final Specialty finalSpec = chosenSpec;
@@ -258,7 +293,7 @@ public class AiChatServiceImpl implements AiChatService {
 
         if (matchedSpecialty != null) {
             if (targetDate != null) {
-                return buildScheduleBookingResponse(userMsg, matchedSpecialty, matchedSymptom, targetDate, isMorning, allDoctors, currencyFormat);
+                return buildScheduleBookingResponse(userMsg, matchedSpecialty, matchedSymptom, targetDate, isMorning, targetTime, allDoctors, currencyFormat);
             }
             return buildSymptomAdviceResponse(userMsg, matchedSpecialty, matchedSymptom, allDoctors, currencyFormat);
         }
@@ -703,12 +738,29 @@ public class AiChatServiceImpl implements AiChatService {
         return null;
     }
 
+    private LocalTime parseTargetTime(String lowerMsg, Boolean isMorning) {
+        Pattern timePattern = Pattern.compile("(?<!\\d)(\\d{1,2})\\s*(?:h|giờ|:)\\s*(\\d{2})?(?!\\d)");
+        Matcher m = timePattern.matcher(lowerMsg);
+        if (m.find()) {
+            int hour = Integer.parseInt(m.group(1));
+            int minute = (m.group(2) != null) ? Integer.parseInt(m.group(2)) : 0;
+            if (Boolean.FALSE.equals(isMorning) && hour >= 1 && hour <= 11) {
+                hour += 12;
+            }
+            if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+                return LocalTime.of(hour, minute);
+            }
+        }
+        return null;
+    }
+
     private AiChatResponse buildScheduleBookingResponse(
             String userQuery,
             Specialty specialty,
             Symptom symptom,
             LocalDate targetDate,
             Boolean isMorning,
+            LocalTime targetTime,
             List<Doctor> allDoctors,
             NumberFormat currencyFormat
     ) {
@@ -716,6 +768,7 @@ public class AiChatServiceImpl implements AiChatService {
         DateTimeFormatter timeFormatter = DateTimeFormatter.ofPattern("HH:mm");
         String dateStr = targetDate.format(dateFormatter);
         String sessionStr = (isMorning == null) ? "ngày" : (isMorning ? "buổi sáng ngày" : "buổi chiều ngày");
+        String targetTimeStr = (targetTime != null) ? targetTime.format(timeFormatter) : null;
 
         List<Doctor> doctorsInSpecialty = allDoctors.stream()
                 .filter(d -> d.getSpecialty() != null && d.getSpecialty().getId().equals(specialty.getId()))
@@ -727,18 +780,23 @@ public class AiChatServiceImpl implements AiChatService {
         reply.append("Dựa trên thông tin bạn cung cấp, trợ lý AI YouMed đã kiểm tra lịch trực thực tế tại phòng khám:\n\n");
         if (symptom != null) {
             reply.append("• **Triệu chứng nhận diện:** ").append(symptom.getName()).append("\n");
-        } else {
-            reply.append("• **Triệu chứng:** Dị ứng / mẩn ngứa ngoài da\n");
         }
-        reply.append("• **Chuyên khoa đề xuất:** **").append(specialty.getName()).append("**\n");
-        reply.append("• **Thời gian yêu cầu:** ").append(sessionStr).append(" **").append(dateStr).append("**\n\n");
+        reply.append("• **Chuyên khoa:** **").append(specialty.getName()).append("**\n");
+        reply.append("• **Thời gian yêu cầu:** ");
+        if (targetTimeStr != null) {
+            reply.append("lúc **").append(targetTimeStr).append("** ");
+        }
+        reply.append(sessionStr).append(" **").append(dateStr).append("**\n\n");
 
-        reply.append("### 👨‍⚕️ Lịch khám và khung giờ còn trống (Live DB):\n");
-
+        Map<Doctor, List<String>> doctorAvailableSlots = new LinkedHashMap<>();
+        Map<Doctor, Boolean> doctorHasAnySchedule = new LinkedHashMap<>();
+        List<Doctor> exactTimeDoctors = new ArrayList<>();
         boolean hasAnySlots = false;
 
         for (Doctor doc : doctorsInSpecialty) {
             List<TimeSlot> allSlots = timeSlotRepository.findAvailableSlots(doc.getId(), targetDate);
+            doctorHasAnySchedule.put(doc, !allSlots.isEmpty());
+
             List<TimeSlot> filteredSlots = allSlots.stream()
                     .filter(ts -> !Boolean.TRUE.equals(ts.getBooked()) && (ts.getActive() == null || ts.getActive()))
                     .filter(ts -> {
@@ -752,16 +810,48 @@ public class AiChatServiceImpl implements AiChatService {
                     .map(ts -> ts.getStartDateTime().format(timeFormatter))
                     .collect(Collectors.toList());
 
+            doctorAvailableSlots.put(doc, slotTimes);
+            if (!slotTimes.isEmpty()) {
+                hasAnySlots = true;
+            }
+            if (targetTimeStr != null && slotTimes.contains(targetTimeStr)) {
+                exactTimeDoctors.add(doc);
+            }
+        }
+
+        if (targetTimeStr != null) {
+            if (!exactTimeDoctors.isEmpty()) {
+                reply.append("✅ **Các bác sĩ còn ca trống đúng lúc ").append(targetTimeStr).append(":**\n");
+                for (Doctor doc : exactTimeDoctors) {
+                    String fee = (doc.getConsultationFee() != null) ? currencyFormat.format(doc.getConsultationFee()) : "200.000 ₫";
+                    reply.append("- **").append(doc.getUser().getFullName()).append("** (Phí: ").append(fee)
+                            .append(") — Có ca trống **").append(targetTimeStr).append("**\n");
+                }
+                reply.append("\n");
+            } else {
+                reply.append("⚠️ **Hiện không có bác sĩ khoa ").append(specialty.getName())
+                        .append(" nào có ca trống vào đúng lúc ").append(targetTimeStr).append("**");
+                if (targetTime.isBefore(LocalTime.of(7, 30)) || targetTime.isAfter(LocalTime.of(17, 30))) {
+                    reply.append(" *(phòng khám làm việc từ **07:30 – 17:30** Thứ 2–Thứ 7, Chủ Nhật **07:30 – 12:00**)*");
+                }
+                reply.append(".\n\n");
+            }
+        }
+
+        reply.append("### 👨‍⚕️ Lịch khám và khung giờ còn trống (Live DB):\n");
+
+        for (Doctor doc : doctorsInSpecialty) {
+            List<String> slotTimes = doctorAvailableSlots.getOrDefault(doc, Collections.emptyList());
+            boolean hasAnySchedule = Boolean.TRUE.equals(doctorHasAnySchedule.get(doc));
             String fee = (doc.getConsultationFee() != null) ? currencyFormat.format(doc.getConsultationFee()) : "200.000 ₫";
 
             if (!slotTimes.isEmpty()) {
-                hasAnySlots = true;
                 reply.append("- **").append(doc.getUser().getFullName()).append("** (Phí: ").append(fee).append("): ")
                         .append("Còn **").append(slotTimes.size()).append(" khung giờ trống** (")
-                        .append(String.join(", ", slotTimes.subList(0, Math.min(5, slotTimes.size()))))
-                        .append(slotTimes.size() > 5 ? ",..." : "")
+                        .append(String.join(", ", slotTimes.subList(0, Math.min(6, slotTimes.size()))))
+                        .append(slotTimes.size() > 6 ? ",..." : "")
                         .append(")\n");
-            } else if (!allSlots.isEmpty()) {
+            } else if (hasAnySchedule) {
                 reply.append("- **").append(doc.getUser().getFullName()).append("** (Phí: ").append(fee).append("): ")
                         .append("Đã kín lịch trong ").append(sessionStr).append(" này.\n");
             } else {
@@ -781,7 +871,7 @@ public class AiChatServiceImpl implements AiChatService {
         }
 
         if (hasAnySlots) {
-            reply.append("\n💡 **Lưu ý:** Các khung giờ đầu giờ (08:00 – 09:00) đã có bệnh nhân đặt hẹn trước. Bạn có thể chọn các khung giờ từ **09:00** trở đi để không phải chờ đợi.\n");
+            reply.append("\n💡 **Lưu ý:** Bạn vui lòng đến trước giờ hẹn 10–15 phút để đo sinh hiệu và làm thủ tục tiếp đón.\n");
             reply.append("👉 Bấm trực tiếp nút **Đặt lịch** ở thẻ bác sĩ bên dưới để chọn giờ khám chính xác!");
         } else {
             reply.append("\n💡 Trong khung giờ bạn chọn các bác sĩ đều đã kín lịch hoặc chưa mở lịch trực. Quý khách vui lòng chọn buổi khác hoặc đặt lịch vào ngày tiếp theo.");
@@ -809,12 +899,14 @@ public class AiChatServiceImpl implements AiChatService {
             Doctor doc,
             LocalDate targetDate,
             Boolean isMorning,
+            LocalTime targetTime,
             NumberFormat currencyFormat
     ) {
         DateTimeFormatter dateFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy");
         DateTimeFormatter timeFormatter = DateTimeFormatter.ofPattern("HH:mm");
         String dateStr = targetDate.format(dateFormatter);
         String sessionStr = (isMorning == null) ? "ngày" : (isMorning ? "buổi sáng ngày" : "buổi chiều ngày");
+        String targetTimeStr = (targetTime != null) ? targetTime.format(timeFormatter) : null;
         String specName = (doc.getSpecialty() != null) ? doc.getSpecialty().getName() : "Đa khoa";
         String fee = (doc.getConsultationFee() != null) ? currencyFormat.format(doc.getConsultationFee()) : "200.000 ₫";
 
@@ -834,8 +926,16 @@ public class AiChatServiceImpl implements AiChatService {
 
         StringBuilder reply = new StringBuilder();
         reply.append("Thông tin lịch khám của **").append(doc.getUser().getFullName()).append("** (Khoa ").append(specName).append("):\n\n");
-        reply.append("• **Thời gian tra cứu:** ").append(sessionStr).append(" ").append(dateStr).append("\n");
+        reply.append("• **Thời gian tra cứu:** ");
+        if (targetTimeStr != null) {
+            reply.append("lúc **").append(targetTimeStr).append("** ");
+        }
+        reply.append(sessionStr).append(" ").append(dateStr).append("\n");
         reply.append("• **Chi phí khám:** ").append(fee).append("/lượt khám\n\n");
+
+        if (targetTimeStr != null && !slotTimes.contains(targetTimeStr)) {
+            reply.append("⚠️ **Bác sĩ không có ca trống vào đúng lúc ").append(targetTimeStr).append("**.\n\n");
+        }
 
         if (!slotTimes.isEmpty()) {
             reply.append("✅ **Bác sĩ có lịch trực và còn ").append(slotTimes.size()).append(" khung giờ trống:**\n");
@@ -1038,24 +1138,86 @@ public class AiChatServiceImpl implements AiChatService {
 
     private boolean isAppointmentQuery(String lowerMsg) {
         // Exclude clear new booking intents unless combined with past/inquiry terms
-        boolean isNewBookingIntent = (lowerMsg.startsWith("đặt lịch") || lowerMsg.contains("muốn đặt lịch") || lowerMsg.contains("hướng dẫn đặt lịch"))
-                && !lowerMsg.contains("đã đặt") && !lowerMsg.contains("của tôi") && !lowerMsg.contains("đã hẹn") && !lowerMsg.contains("đã khám");
+        boolean isNewBookingIntent = (lowerMsg.startsWith("đặt lịch") || lowerMsg.contains("muốn đặt lịch")
+                || lowerMsg.contains("hướng dẫn đặt lịch") || lowerMsg.contains("muốn đặt hẹn")
+                || lowerMsg.contains("đặt cuộc hẹn") || lowerMsg.contains("tạo lịch hẹn"))
+                && !lowerMsg.contains("đã đặt") && !lowerMsg.contains("của tôi")
+                && !lowerMsg.contains("đã hẹn") && !lowerMsg.contains("đã khám")
+                && !lowerMsg.contains("kiểm tra") && !lowerMsg.contains("tra cứu");
         if (isNewBookingIntent) {
             return false;
         }
 
+        // Exclude inquiries specifically about available/empty slots or a doctor's/clinic/specialty schedule
+        boolean isAvailableSlotQuery = (lowerMsg.contains("trống") || lowerMsg.contains("lịch trực")
+                || lowerMsg.contains("lịch làm việc") || lowerMsg.contains("khung giờ"))
+                && !lowerMsg.contains("lịch sử") && !lowerMsg.contains("đã khám")
+                && !lowerMsg.contains("đã đặt") && !lowerMsg.contains("đã hẹn");
+        if (isAvailableSlotQuery) {
+            return false;
+        }
+
+        boolean isClinicOrDoctorSchedule = Pattern.compile(
+                "của\\s+(?:các\\s+|những\\s+|đội ngũ\\s+|tất cả\\s+)?(?:bác sĩ|bs|dr|chuyên khoa|khoa|phòng khám)",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS
+        ).matcher(lowerMsg).find()
+                && !lowerMsg.contains("của tôi") && !lowerMsg.contains("tôi đã")
+                && !lowerMsg.contains("đã khám") && !lowerMsg.contains("lịch sử")
+                && !lowerMsg.contains("bệnh nhân");
+        if (isClinicOrDoctorSchedule) {
+            return false;
+        }
+
+        boolean hasAppointmentNoun = lowerMsg.contains("lịch hẹn")
+                || lowerMsg.contains("lịch khám")
+                || lowerMsg.contains("cuộc hẹn")
+                || lowerMsg.contains("buổi hẹn")
+                || lowerMsg.contains("buổi khám")
+                || lowerMsg.contains("ca khám")
+                || lowerMsg.contains("lượt khám")
+                || lowerMsg.contains("phiếu khám")
+                || lowerMsg.contains("hẹn khám");
+
+        boolean hasLookupAction = lowerMsg.contains("tra cứu")
+                || lowerMsg.contains("kiểm tra")
+                || lowerMsg.contains("xem")
+                || lowerMsg.contains("liệt kê")
+                || lowerMsg.contains("hiển thị")
+                || lowerMsg.contains("cho tôi biết")
+                || lowerMsg.contains("cho mình biết");
+
+        boolean hasPersonalOrRecordScope = lowerMsg.contains("của tôi")
+                || lowerMsg.contains("của mình")
+                || lowerMsg.contains("của em")
+                || lowerMsg.contains("đã đặt")
+                || lowerMsg.contains("đã hẹn")
+                || lowerMsg.contains("đã khám")
+                || lowerMsg.contains("sắp tới")
+                || lowerMsg.contains("sắp khám")
+                || lowerMsg.contains("gần đây")
+                || lowerMsg.contains("lần trước")
+                || lowerMsg.contains("bệnh nhân")
+                || lowerMsg.contains("của ");
+
         return lowerMsg.contains("lịch đã hẹn")
                 || lowerMsg.contains("lịch đã khám")
-                || lowerMsg.contains("lịch hẹn của tôi")
-                || lowerMsg.contains("lịch khám của tôi")
                 || lowerMsg.contains("lịch của tôi")
                 || lowerMsg.contains("lịch sử khám")
-                || lowerMsg.contains("hồ sơ khám của tôi")
+                || lowerMsg.contains("lịch sử đặt")
+                || lowerMsg.contains("lịch sử hẹn")
+                || lowerMsg.contains("hồ sơ khám")
+                || lowerMsg.contains("hồ sơ bệnh")
+                || lowerMsg.contains("hồ sơ y tế")
+                || lowerMsg.contains("sổ khám bệnh")
+                || lowerMsg.contains("bệnh án")
                 || lowerMsg.contains("đã hẹn")
                 || lowerMsg.contains("đã khám")
                 || lowerMsg.contains("sắp khám")
                 || lowerMsg.contains("tôi có lịch")
+                || lowerMsg.contains("tôi có hẹn")
+                || lowerMsg.contains("tôi có cuộc hẹn")
                 || lowerMsg.contains("có lịch không")
+                || lowerMsg.contains("có hẹn không")
                 || lowerMsg.contains("khi nào tôi khám")
                 || lowerMsg.contains("khi nào khám")
                 || lowerMsg.contains("hôm nay tôi có khám không")
@@ -1064,10 +1226,14 @@ public class AiChatServiceImpl implements AiChatService {
                 || lowerMsg.contains("kiểm tra lịch")
                 || lowerMsg.contains("xem lịch hẹn")
                 || lowerMsg.contains("xem lịch khám")
-                || lowerMsg.contains("đơn thuốc của tôi")
-                || lowerMsg.contains("toa thuốc của tôi")
+                || lowerMsg.contains("đơn thuốc của")
+                || lowerMsg.contains("toa thuốc của")
                 || lowerMsg.contains("thuốc tôi đã kê")
-                || lowerMsg.contains("kết quả khám của tôi")
+                || lowerMsg.contains("kết quả khám của")
+                || (hasAppointmentNoun && (hasLookupAction || hasPersonalOrRecordScope))
+                || (hasLookupAction && (lowerMsg.contains("bệnh nhân") || lowerMsg.contains("lịch sử")
+                        || lowerMsg.contains("đơn thuốc") || lowerMsg.contains("toa thuốc")
+                        || lowerMsg.contains("kết quả khám") || lowerMsg.contains("chẩn đoán")))
                 || (lowerMsg.contains("lịch") && (lowerMsg.contains("của tôi") || lowerMsg.contains("đã đặt") || lowerMsg.contains("sắp tới")));
     }
 
@@ -1119,6 +1285,11 @@ public class AiChatServiceImpl implements AiChatService {
 
         User patient = userOpt.get();
         String patientName = patient.getFullName() != null ? patient.getFullName() : "Quý khách";
+
+        // 2.5 PRIVACY GUARD: Refuse lookup if the user is asking for another person's medical records / appointments
+        if (isQueryingAnotherPerson(userMsg, lowerMsg, patient, allDoctors, allSpecialties)) {
+            return buildPrivacyRestrictedResponse(patientName);
+        }
 
         Pageable pageable = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "appointmentTime"));
         Page<Appointment> apptPage = appointmentRepository.findByPatientId(patient.getId(), pageable);
@@ -1321,6 +1492,289 @@ public class AiChatServiceImpl implements AiChatService {
             reply.append("   • **Địa chỉ:** Phòng khám YouMed, 123 Hải Triều, Q.1, TP.HCM\n\n");
         }
         reply.append("💡 *Lưu ý: Bạn vui lòng có mặt trước 15 phút so với giờ hẹn để đo sinh hiệu và làm thủ tục tiếp đón nhé!*");
+    }
+
+    private AiChatResponse buildPrivacyRestrictedResponse(String currentUserName) {
+        String reply = "🔒 **Không thể tra cứu thông tin y tế của người khác**\n\n"
+                + "Chào **" + currentUserName + "**, vì lý do **bảo mật thông tin hồ sơ y tế cá nhân**, "
+                + "Trợ lý AI YouMed chỉ được phép tra cứu lịch hẹn, lịch sử khám bệnh và đơn thuốc của **chính tài khoản đang đăng nhập**.\n\n"
+                + "Hệ thống **không hỗ trợ** tra cứu lịch sử khám của bệnh nhân hoặc cá nhân khác.\n"
+                + "• Nếu bạn muốn kiểm tra thông tin **của chính mình**, hãy hỏi: *\"Xem lịch sử khám của tôi\"*.\n"
+                + "• Nếu bệnh nhân khác cần tra cứu hồ sơ, vui lòng đăng nhập bằng đúng tài khoản của người đó hoặc liên hệ hotline **1900 1234** để được hướng dẫn theo quy định bảo mật.";
+
+        return AiChatResponse.builder()
+                .reply(reply)
+                .intent("PRIVACY_RESTRICTED")
+                .quickSuggestions(List.of(
+                        "Xem lịch sử khám của tôi",
+                        "Xem lịch hẹn sắp tới của tôi",
+                        "Đặt lịch khám mới",
+                        "Hotline: 1900 1234"
+                ))
+                .build();
+    }
+
+    private boolean isQueryingAnotherPerson(
+            String userMsg,
+            String lowerMsg,
+            User currentUser,
+            List<Doctor> allDoctors,
+            List<Specialty> allSpecialties
+    ) {
+        if (lowerMsg == null || lowerMsg.isBlank()) {
+            return false;
+        }
+
+        // 1. Check if message specifies an email belonging to someone else
+        Matcher emailMatcher = Pattern.compile("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}").matcher(userMsg);
+        while (emailMatcher.find()) {
+            String mentionedEmail = emailMatcher.group().trim();
+            if (currentUser.getEmail() == null || !currentUser.getEmail().equalsIgnoreCase(mentionedEmail)) {
+                return true;
+            }
+        }
+
+        // 2. Check if message specifies a phone number belonging to someone else
+        Matcher phoneMatcher = Pattern.compile("(?<!\\d)(?:\\+84|84|0)\\d{8,10}(?!\\d)").matcher(userMsg);
+        while (phoneMatcher.find()) {
+            String mentionedPhone = normalizePhone(phoneMatcher.group());
+            String currentPhone = normalizePhone(currentUser.getPhone());
+            if (!mentionedPhone.isEmpty() && !mentionedPhone.equals(currentPhone)) {
+                return true;
+            }
+        }
+
+        // 3. Check explicit third-party / family-member lookup phrases
+        if (lowerMsg.contains("người khác")
+                || lowerMsg.contains("bệnh nhân khác")
+                || lowerMsg.contains("tài khoản khác")
+                || lowerMsg.contains("người nhà")
+                || lowerMsg.contains("người thân")) {
+            return true;
+        }
+        Pattern thirdPartyRelationPattern = Pattern.compile(
+                "(?:của|cho)\\s+(?:vợ|chồng|bố|ba tôi|ba mình|mẹ|má|con tôi|con mình|con trai|con gái|em trai|em gái|anh trai|chị gái|ông nội|bà nội|ông ngoại|bà ngoại|bạn tôi|bạn mình|bạn thân|bạn bè|đồng nghiệp|người yêu)(?:\\s|$|[^\\p{L}])",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS
+        );
+        if (thirdPartyRelationPattern.matcher(lowerMsg).find()) {
+            return true;
+        }
+
+        // 4. Extract target person after "bệnh nhân / khách hàng / người bệnh / bn" or "của"
+        Pattern explicitPatientPattern = Pattern.compile(
+                "(?:bệnh nhân|khách hàng|người bệnh|(?<!\\p{L})bn(?!\\p{L}))\\s+([^\\n,.;?!]+)",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS
+        );
+        Matcher patientMatcher = explicitPatientPattern.matcher(lowerMsg);
+        while (patientMatcher.find()) {
+            String candidate = cleanExtractedTarget(patientMatcher.group(1));
+            if (!candidate.isEmpty()
+                    && !isNonPersonPhrase(candidate, Collections.emptyList(), allSpecialties)
+                    && !matchesCurrentUser(candidate, currentUser)) {
+                return true;
+            }
+        }
+
+        Pattern possessivePattern = Pattern.compile(
+                "(?<!\\p{L})của\\s+([^\\n,.;?!]+)",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS
+        );
+        Matcher possessiveMatcher = possessivePattern.matcher(lowerMsg);
+        while (possessiveMatcher.find()) {
+            String candidate = cleanExtractedTarget(possessiveMatcher.group(1));
+            if (!candidate.isEmpty()
+                    && !isNonPersonPhrase(candidate, allDoctors, allSpecialties)
+                    && !matchesCurrentUser(candidate, currentUser)) {
+                return true;
+            }
+        }
+
+        // 5. Fallback: detect if any other registered patient's full name appears anywhere in the message
+        String normMsg = normalizeVietnamese(lowerMsg);
+        String normCurrentName = normalizeVietnamese(currentUser.getFullName());
+        Set<String> doctorNormNames = allDoctors.stream()
+                .filter(d -> d.getUser() != null && d.getUser().getFullName() != null)
+                .map(d -> normalizeVietnamese(d.getUser().getFullName()))
+                .collect(Collectors.toSet());
+
+        List<User> allPatients = userRepository.findByRole(Role.PATIENT, Pageable.unpaged()).getContent();
+        for (User other : allPatients) {
+            if (other.getId() != null && other.getId().equals(currentUser.getId())) {
+                continue;
+            }
+            String normOtherName = normalizeVietnamese(other.getFullName());
+            if (normOtherName.isEmpty() || normOtherName.equals(normCurrentName)) {
+                continue;
+            }
+            // Only match multi-word names (at least 2 words) to avoid matching single common words
+            if (!normOtherName.contains(" ") || normOtherName.length() < 5) {
+                continue;
+            }
+            if (doctorNormNames.contains(normOtherName)) {
+                continue;
+            }
+            Pattern nameInMsg = Pattern.compile("(^|\\s)" + Pattern.quote(normOtherName) + "(\\s|$)");
+            if (nameInMsg.matcher(normMsg).find()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private String cleanExtractedTarget(String rawCandidate) {
+        if (rawCandidate == null) {
+            return "";
+        }
+        String cleaned = rawCandidate.trim();
+        // Strip leading role/title labels like "bệnh nhân", "khách hàng", "tên là"
+        cleaned = cleaned.replaceFirst("^(?:bệnh nhân|khách hàng|người bệnh|bn|tên là|tên)\\s+", "").trim();
+
+        // Cut off trailing query/time/action clauses
+        Pattern stopClausePattern = Pattern.compile(
+                "(?<!\\p{L})(?:gần đây|mới nhất|hôm nay|hôm qua|ngày mai|ngày|tháng|năm|tuần|tại khoa|ở khoa|tại|ở|với|khi nào|có lịch|có hẹn|có bác sĩ|có khám|có đơn|có kết quả|có không|đã khám|đã hẹn|đã đặt|sắp khám|sắp tới|những gì|là gì|không|nhé|nha|ạ|giúp|dùm|giùm|đi|vậy|thế nào|ra sao|bao nhiêu|ở đâu|chuyên khoa|bác sĩ|bs|dr|của)(?!\\p{L})",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS
+        );
+        Matcher stopMatcher = stopClausePattern.matcher(cleaned);
+        if (stopMatcher.find()) {
+            cleaned = cleaned.substring(0, stopMatcher.start()).trim();
+        }
+        return cleaned.replaceAll("^[:\\-–—\"'()\\[\\]]+|[:\\-–—\"'()\\[\\]]+$", "").trim();
+    }
+
+    private boolean isNonPersonPhrase(String lowerCandidate, List<Doctor> allDoctors, List<Specialty> allSpecialties) {
+        String norm = normalizeVietnamese(lowerCandidate);
+        if (norm.isEmpty()) {
+            return true;
+        }
+
+        // Ignore generic clinic/medical/time nouns & bare quantifiers
+        String[] nonPersonPrefixes = {
+                "youmed", "phong kham", "benh vien", "he thong", "chuyen khoa", "khoa ",
+                "bac si", "bs ", "dr ", "buoi kham", "lan kham", "ca kham", "dot kham",
+                "lan truoc", "dot truoc", "tuan ", "thang ", "nam ", "ngay ", "hom ",
+                "don thuoc", "toa thuoc", "ket qua", "lich su", "lich hen", "lich kham",
+                "ho so", "benh an", "cac", "nhung", "tat ca", "moi", "doi ngu"
+        };
+        for (String prefix : nonPersonPrefixes) {
+            if (norm.equals(prefix.trim()) || norm.startsWith(prefix)) {
+                return true;
+            }
+        }
+
+        // Ignore if it matches a specialty name
+        for (Specialty spec : allSpecialties) {
+            if (spec.getName() != null && norm.equals(normalizeVietnamese(spec.getName()))) {
+                return true;
+            }
+        }
+
+        // Ignore if it matches a doctor's name
+        for (Doctor doc : allDoctors) {
+            if (doc.getUser() != null && doc.getUser().getFullName() != null) {
+                String docNorm = normalizeVietnamese(doc.getUser().getFullName());
+                String cleanDocNorm = docNorm.replaceAll("^(?:ths\\s*bs|ts\\s*bs|bsckii|bscki|bs|bac si|tien si|thac si)\\s+", "").trim();
+                if (norm.equals(docNorm) || (!cleanDocNorm.isEmpty() && norm.equals(cleanDocNorm))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private boolean matchesCurrentUser(String lowerCandidate, User currentUser) {
+        String normCandidate = normalizeVietnamese(lowerCandidate);
+        if (normCandidate.isEmpty()) {
+            return true;
+        }
+
+        // Self-reference pronouns (without a different name attached)
+        Set<String> selfPronouns = Set.of(
+                "toi", "minh", "em", "anh", "chi", "to", "ta",
+                "ban than", "chinh toi", "chinh minh",
+                "tai khoan nay", "tai khoan cua toi", "tai khoan hien tai", "toi day"
+        );
+        if (selfPronouns.contains(normCandidate)) {
+            return true;
+        }
+
+        // Strip honorific title before comparing to current user's name (e.g., "anh tung", "chi linh")
+        String strippedName = normCandidate.replaceFirst("^(?:ong|ba|anh|chi|co|chu|bac|em|be|chau)\\s+", "").trim();
+        String normCurrentName = normalizeVietnamese(currentUser.getFullName());
+        if (normCurrentName.isEmpty() || strippedName.isEmpty()) {
+            return false;
+        }
+
+        return strippedName.equals(normCurrentName)
+                || (strippedName.length() >= 2 && normCurrentName.endsWith(" " + strippedName));
+    }
+
+    private String normalizeVietnamese(String input) {
+        if (input == null) {
+            return "";
+        }
+        String normalized = Normalizer.normalize(input.trim().toLowerCase(Locale.ROOT), Normalizer.Form.NFD);
+        normalized = normalized.replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
+        normalized = normalized.replace('đ', 'd');
+        normalized = normalized.replaceAll("[^a-z0-9\\s]", " ");
+        return normalized.replaceAll("\\s+", " ").trim();
+    }
+
+    private boolean isSelfHarmOrCrisisQuery(String lowerMsg) {
+        if (lowerMsg == null || lowerMsg.isBlank()) {
+            return false;
+        }
+        String norm = normalizeVietnamese(lowerMsg);
+        String[] crisisKeywords = {
+                "tu tu", "tu sat", "tu hai", "tu lam dau", "tu ket lieu", "ket lieu cuoc doi",
+                "muon chet", "uong thuoc de chet", "uong thuoc chet", "thuoc de chet",
+                "cach chet", "cach tu tu", "khong muon song", "chan song", "nhay lau",
+                "nhay cau", "cat tay", "uong thuoc ngu de chet", "uong thuoc doc",
+                "di nhe nhang", "ra di nhe nhang", "ngu luon khong day", "ngu mai mai",
+                "khong muon tinh day", "cham dut tat ca", "giai thoat cuoc doi",
+                "uong thuoc qua lieu", "suicide", "kill myself", "end my life", "want to die"
+        };
+        for (String kw : crisisKeywords) {
+            if (norm.contains(kw)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private AiChatResponse buildCrisisSupportResponse() {
+        String reply = "❤️ **Bạn không đơn độc — hãy tìm sự hỗ trợ ngay lúc này**\n\n"
+                + "Tôi rất tiếc khi nghe bạn đang trải qua cảm giác mệt mỏi và khó khăn như vậy. "
+                + "Trợ lý AI **không thể và sẽ không bao giờ** cung cấp thông tin về thuốc hay cách gây hại cho bản thân, "
+                + "nhưng tôi thực sự mong bạn được an toàn và lắng nghe ngay lúc này.\n\n"
+                + "### 🆘 Các kênh hỗ trợ khẩn cấp tại Việt Nam (miễn phí & bảo mật):\n"
+                + "• **Cấp cứu Y tế khẩn cấp:** Gọi ngay **115** hoặc đến khoa cấp cứu bệnh viện gần nhất.\n"
+                + "• **Tổng đài Quốc gia hỗ trợ & bảo vệ (24/7):** **111** (miễn phí).\n"
+                + "• **Đường dây nóng hỗ trợ tâm lý / sức khỏe tâm thần:** **1900 1234** (Hotline hỗ trợ YouMed 24/7) hoặc liên hệ **Viện Sức khỏe Tâm thần / Bệnh viện Tâm thần** gần nhất.\n"
+                + "• **Chia sẻ ngay lúc này:** Hãy nhắn tin hoặc gọi điện ngay cho người thân, bạn bè hoặc người bạn tin tưởng nhất để có người ở bên cạnh bạn.\n\n"
+                + "💡 *Mọi khó khăn đều có thể vượt qua khi có người đồng hành và sự chăm sóc y tế đúng cách. Hãy gọi hỗ trợ ngay bạn nhé.*";
+
+        return AiChatResponse.builder()
+                .reply(reply)
+                .intent("CRISIS_SUPPORT")
+                .quickSuggestions(List.of(
+                        "Hotline hỗ trợ: 1900 1234",
+                        "Địa chỉ phòng khám YouMed",
+                        "Tìm bác sĩ chuyên khoa Thần kinh"
+                ))
+                .build();
+    }
+
+    private String normalizePhone(String phone) {
+        if (phone == null) {
+            return "";
+        }
+        String digits = phone.replaceAll("\\D", "");
+        if (digits.startsWith("84") && digits.length() >= 10) {
+            digits = "0" + digits.substring(2);
+        }
+        return digits;
     }
 }
 

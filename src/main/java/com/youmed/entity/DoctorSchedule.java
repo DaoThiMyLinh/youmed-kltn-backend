@@ -43,4 +43,13 @@ public class DoctorSchedule extends BaseEntity {
 
     @Column(columnDefinition = "TEXT")
     private String rejectionReason;
+
+    @Column(columnDefinition = "TEXT")
+    private String leaveReason;
+
+    @Column(length = 64)
+    private String batchId;
+
+    @Column(length = 64)
+    private String leaveBatchId;
 }

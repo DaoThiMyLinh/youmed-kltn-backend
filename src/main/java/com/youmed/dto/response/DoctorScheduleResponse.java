@@ -18,4 +18,8 @@ public class DoctorScheduleResponse {
     private Boolean active;
     private com.youmed.enums.ScheduleStatus status;
     private String rejectionReason;
+    private String leaveReason;
+    private String batchId;
+    private String leaveBatchId;
+    private Integer bookedAppointmentsCount;
 }

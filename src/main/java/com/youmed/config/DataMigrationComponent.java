@@ -1,13 +1,13 @@
 package com.youmed.config;
 
 import com.youmed.repository.SpecialtyRepository;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -23,8 +23,18 @@ public class DataMigrationComponent implements ApplicationRunner {
         this.specialtyRepository = specialtyRepository;
     }
 
+    @PostConstruct
+    public void ensureScheduleStatusConstraint() {
+        try {
+            jdbcTemplate.execute("ALTER TABLE doctor_schedules DROP CONSTRAINT IF EXISTS doctor_schedules_status_check");
+            jdbcTemplate.execute("ALTER TABLE doctor_schedules ADD CONSTRAINT doctor_schedules_status_check CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'LEAVE_REQUESTED', 'CANCELLED'))");
+            log.info("Updated doctor_schedules_status_check constraint to support LEAVE_REQUESTED and CANCELLED.");
+        } catch (Exception e) {
+            log.warn("Could not update doctor_schedules_status_check constraint: {}", e.getMessage());
+        }
+    }
+
     @Override
-    @Transactional
     public void run(ApplicationArguments args) {
         int inserted = 0;
         int updated = 0;

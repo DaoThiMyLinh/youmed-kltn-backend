@@ -2,8 +2,11 @@ package com.youmed.controller;
 
 import com.youmed.dto.request.DoctorScheduleRequest;
 import com.youmed.dto.request.DoctorScheduleRangeRequest;
+import com.youmed.dto.request.LeaveScheduleRequest;
+import com.youmed.dto.request.LeaveScheduleRangeRequest;
 import com.youmed.dto.response.DoctorScheduleResponse;
 import com.youmed.dto.response.DoctorScheduleRangeResponse;
+import com.youmed.dto.response.LeaveScheduleRangeResponse;
 import com.youmed.dto.response.TimeSlotResponse;
 import com.youmed.service.DoctorScheduleService;
 import jakarta.validation.Valid;
@@ -47,6 +50,27 @@ public class DoctorScheduleController {
     @PreAuthorize("hasAnyRole('ADMIN', 'DOCTOR')")
     public void deleteSchedule(@PathVariable Long id) {
         doctorScheduleService.deleteSchedule(id);
+    }
+
+    @PostMapping("/doctor-schedules/{id:\\d+}/leave-request")
+    @PreAuthorize("hasAnyRole('ADMIN', 'DOCTOR')")
+    public DoctorScheduleResponse requestLeave(
+            @PathVariable Long id,
+            @Valid @RequestBody LeaveScheduleRequest request) {
+        return doctorScheduleService.requestLeave(id, request);
+    }
+
+    @PostMapping("/doctor-schedules/leave-request-range")
+    @PreAuthorize("hasAnyRole('ADMIN', 'DOCTOR')")
+    public LeaveScheduleRangeResponse requestLeaveRange(
+            @Valid @RequestBody LeaveScheduleRangeRequest request) {
+        return doctorScheduleService.requestLeaveRange(request);
+    }
+
+    @PostMapping("/doctor-schedules/{id:\\d+}/cancel-leave-request")
+    @PreAuthorize("hasAnyRole('ADMIN', 'DOCTOR')")
+    public DoctorScheduleResponse cancelLeaveRequest(@PathVariable Long id) {
+        return doctorScheduleService.cancelLeaveRequest(id);
     }
 
     @GetMapping("/doctors/{doctorId}/slots")

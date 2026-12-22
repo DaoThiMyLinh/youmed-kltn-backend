@@ -70,6 +70,51 @@ public class EmailServiceImpl implements EmailService {
                 
         sendEmailViaBrevo(toEmail, subject, htmlContent);
     }
+
+    @Override
+    public void sendAppointmentCancelledByDoctorLeaveEmail(
+            String toEmail,
+            String patientName,
+            String doctorName,
+            String appointmentTimeStr,
+            String leaveReason
+    ) {
+        if (toEmail == null || toEmail.isBlank()) {
+            return;
+        }
+        String safePatientName = (patientName != null && !patientName.isBlank()) ? patientName : "Quý khách";
+        String safeDoctorName = (doctorName != null && !doctorName.isBlank()) ? doctorName : "Bác sĩ YouMed";
+        String reasonBlock = (leaveReason != null && !leaveReason.isBlank())
+                ? "<p style=\"color: #475569; margin: 8px 0;\"><strong>Lý do:</strong> " + leaveReason + "</p>"
+                : "";
+
+        String subject = "YouMed - Thông báo thay đổi lịch khám do bác sĩ nghỉ đột xuất";
+        String htmlContent = "<div style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px; background-color: #f9f9f9;\">"
+                + "<div style=\"text-align: center; margin-bottom: 20px;\">"
+                + "<h1 style=\"color: #0f766e; margin: 0;\">YOUMED</h1>"
+                + "<p style=\"color: #64748b; margin-top: 5px;\">Thông báo Lịch Khám Bệnh</p>"
+                + "</div>"
+                + "<div style=\"background-color: #ffffff; padding: 28px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.05);\">"
+                + "<h2 style=\"color: #1e293b; margin-top: 0;\">Kính chào " + safePatientName + ",</h2>"
+                + "<p style=\"color: #334155; line-height: 1.6;\">Phòng khám Đa khoa YouMed chân thành xin lỗi vì sự bất tiện này. Do <strong>" + safeDoctorName + "</strong> có lịch nghỉ đột xuất đã được Trưởng khoa phê duyệt, lịch hẹn khám của bạn đã được hủy:</p>"
+                + "<div style=\"margin: 20px 0; padding: 16px; background-color: #fff7ed; border-left: 4px solid #f59e0b; border-radius: 6px;\">"
+                + "<p style=\"color: #1e293b; margin: 4px 0;\"><strong>Bác sĩ:</strong> " + safeDoctorName + "</p>"
+                + "<p style=\"color: #1e293b; margin: 4px 0;\"><strong>Thời gian hẹn cũ:</strong> " + appointmentTimeStr + "</p>"
+                + reasonBlock
+                + "</div>"
+                + "<p style=\"color: #334155; line-height: 1.6;\">Quý khách vui lòng truy cập hệ thống YouMed để <strong>đặt lại lịch khám miễn phí</strong> với bác sĩ khác cùng chuyên khoa hoặc chọn ngày khám phù hợp hơn. Nếu cần hỗ trợ ưu tiên xếp lịch, vui lòng gọi hotline <strong>1900 1234</strong>.</p>"
+                + "</div>"
+                + "<div style=\"text-align: center; margin-top: 20px; color: #94a3b8; font-size: 12px;\">"
+                + "<p>© 2026 YouMed Platform. All rights reserved.</p>"
+                + "</div>"
+                + "</div>";
+
+        try {
+            sendEmailViaBrevo(toEmail, subject, htmlContent);
+        } catch (Exception e) {
+            System.err.println("Failed to send doctor-leave cancellation email to " + toEmail + ": " + e.getMessage());
+        }
+    }
     
     private void sendEmailViaBrevo(String toEmail, String subject, String htmlContent) {
         if (brevoApiKey == null || brevoApiKey.isEmpty()) {

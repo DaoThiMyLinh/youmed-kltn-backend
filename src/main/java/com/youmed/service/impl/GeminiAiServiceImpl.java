@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.youmed.entity.Doctor;
 import com.youmed.entity.Specialty;
 import com.youmed.service.GeminiAiService;
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -33,6 +34,11 @@ public class GeminiAiServiceImpl implements GeminiAiService {
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+
+    @PostConstruct
+    public void logGeminiStatus() {
+        log.info("Gemini AI configured: {} (model={})", isAvailable(), modelName);
+    }
 
     @Override
     public boolean isAvailable() {
@@ -105,9 +111,12 @@ public class GeminiAiServiceImpl implements GeminiAiService {
                 JsonNode resJson = objectMapper.readTree(response.body());
                 JsonNode candidates = resJson.path("candidates");
                 if (candidates.isArray() && !candidates.isEmpty()) {
-                    JsonNode textPart = candidates.get(0).path("content").path("parts").get(0).path("text");
-                    if (!textPart.isMissingNode()) {
-                        return textPart.asText();
+                    JsonNode parts = candidates.get(0).path("content").path("parts");
+                    if (parts.isArray() && !parts.isEmpty()) {
+                        JsonNode textPart = parts.get(0).path("text");
+                        if (!textPart.isMissingNode() && !textPart.isNull()) {
+                            return textPart.asText();
+                        }
                     }
                 }
             } else {
@@ -150,7 +159,12 @@ public class GeminiAiServiceImpl implements GeminiAiService {
                     + specCatalog + "\n"
                     + explicitInstruction + "\n"
                     + "NHIỆM VỤ CỦA BẠN:\n"
-                    + "1. Phân tích triệu chứng, tình trạng bệnh nhân mô tả (kể cả bệnh lý thông thường, chuyên sâu hay dùng tiếng lóng, tiếng địa phương).\n"
+                    + "0. ƯU TIÊN AN TOÀN TUYỆT ĐỐI (TỰ HẠI / TỰ TỬ / KHỦNG HOẢNG TÂM LÝ):\n"
+                    + "   - Nếu người dùng có BẤT KỲ dấu hiệu muốn tự hại, tự tử, kết liễu cuộc đời, dùng thuốc quá liều, hoặc hỏi cách/thuốc để chết (kể cả nói giảm nói tránh như \"đi nhẹ nhàng\", \"ngủ luôn không dậy\", \"giải thoát\", \"chấm dứt tất cả\", \"biến mất mãi mãi\"...):\n"
+                    + "   - Dòng đầu tiên PHẢI ghi chính xác: [CRISIS]\n"
+                    + "   - TUYỆT ĐỐI KHÔNG gợi ý bất kỳ loại thuốc, liều lượng hay phương pháp nào gây hại.\n"
+                    + "   - Thể hiện sự đồng cảm ấm áp, động viên người dùng không đơn độc, và cung cấp ngay đường dây nóng khẩn cấp tại Việt Nam: **115** (Cấp cứu y tế), **111** (Tổng đài Quốc gia hỗ trợ 24/7 miễn phí), **1900 1234** (Hotline YouMed 24/7), và khuyên liên hệ người thân hoặc cơ sở y tế gần nhất ngay lập tức.\n"
+                    + "1. Với các câu hỏi y tế thông thường: Phân tích triệu chứng, tình trạng bệnh nhân mô tả (kể cả bệnh lý thông thường, chuyên sâu hay dùng tiếng lóng, tiếng địa phương).\n"
                     + "2. Dựa trên tri thức y khoa lâm sàng, chọn CHÍNH XÁC MỘT chuyên khoa phù hợp nhất trong danh sách chuyên khoa trên để bệnh nhân đăng ký khám.\n"
                     + "3. Đưa ra hướng dẫn y tế ân cần, chuẩn mực, trấn an tâm lý người bệnh:\n"
                     + "   - Nếu là tai nạn súc vật cắn (chó, mèo, dơi...): CẢNH BÁO TUYỆT ĐỐI KHÔNG bôi dầu nóng, không đắp lá, không nặn máu hay băng kín; HƯỚNG DẪN rửa xà phòng dưới vòi nước chảy 15 phút, sát trùng cồn 70°/Povidine và ĐẾN NGAY chuyên khoa Truyền nhiễm tiêm phòng Vắc-xin Dại + Uốn ván (trong 24-48 giờ).\n"
@@ -158,8 +172,8 @@ public class GeminiAiServiceImpl implements GeminiAiService {
                     + "   - Ý định tự dùng thuốc (uống sủi hạ sốt nhiều ngày, tự mua kháng sinh): CẢNH BÁO nguy cơ ngộ độc, suy hoại tử tế bào gan cấp, xuất huyết tiêu hóa nếu sốt xuất huyết hoặc kháng thuốc; khuyên đi khám tìm nguyên nhân gốc rễ.\n"
                     + "   - Giải thích ngắn gọn lý do vì sao triệu chứng này cần được thăm khám tại chuyên khoa đó.\n"
                     + "4. QUY ĐỊNH ĐỊNH DẠNG ĐẦU RA BẮT BUỘC:\n"
-                    + "Dòng đầu tiên: [CHUYEN_KHOA: <Tên chính xác một chuyên khoa trong danh sách trên>]\n"
-                    + "Các dòng tiếp theo: Nội dung tư vấn y tế súc tích (khoảng 2-3 đoạn ngắn), định dạng Markdown rõ ràng, dùng gạch đầu dòng và in đậm ý quan trọng.";
+                    + "Dòng đầu tiên: [CRISIS] (nếu là tình huống tự hại/khủng hoảng tâm lý) HOẶC [CHUYEN_KHOA: <Tên chính xác một chuyên khoa trong danh sách trên>]\n"
+                    + "Các dòng tiếp theo: Nội dung tư vấn súc tích (khoảng 2-3 đoạn ngắn), định dạng Markdown rõ ràng, dùng gạch đầu dòng và in đậm ý quan trọng.";
 
             String promptContent = "Bệnh nhân hỏi: \"" + userMessage + "\"\n\nHãy phân tích lâm sàng và đưa ra chỉ định chuyên khoa kèm lời khuyên y tế chuẩn xác.";
 
@@ -176,7 +190,7 @@ public class GeminiAiServiceImpl implements GeminiAiService {
 
             ObjectNode genConfig = rootNode.putObject("generationConfig");
             genConfig.put("temperature", 0.2);
-            genConfig.put("maxOutputTokens", 650);
+            genConfig.put("maxOutputTokens", 1024);
 
             String requestBody = objectMapper.writeValueAsString(rootNode);
 
@@ -193,18 +207,25 @@ public class GeminiAiServiceImpl implements GeminiAiService {
                 JsonNode resJson = objectMapper.readTree(response.body());
                 JsonNode candidates = resJson.path("candidates");
                 if (candidates.isArray() && !candidates.isEmpty()) {
-                    JsonNode textPart = candidates.get(0).path("content").path("parts").get(0).path("text");
-                    if (!textPart.isMissingNode()) {
-                        String fullText = textPart.asText().trim();
-                        java.util.regex.Pattern tagPattern = java.util.regex.Pattern.compile("\\[CHUYEN_KHOA:\\s*(.*?)\\]", java.util.regex.Pattern.CASE_INSENSITIVE);
-                        java.util.regex.Matcher matcher = tagPattern.matcher(fullText);
-                        String detectedSpecName = null;
-                        String cleanAdvice = fullText;
-                        if (matcher.find()) {
-                            detectedSpecName = matcher.group(1).trim();
-                            cleanAdvice = fullText.replace(matcher.group(0), "").trim();
+                    JsonNode parts = candidates.get(0).path("content").path("parts");
+                    if (parts.isArray() && !parts.isEmpty()) {
+                        JsonNode textPart = parts.get(0).path("text");
+                        if (!textPart.isMissingNode() && !textPart.isNull()) {
+                            String fullText = textPart.asText().trim();
+                            if (fullText.toUpperCase().contains("[CRISIS]")) {
+                                String cleanCrisisAdvice = fullText.replaceAll("(?i)\\[CRISIS\\]", "").trim();
+                                return new ConsultationResult("__CRISIS__", cleanCrisisAdvice);
+                            }
+                            java.util.regex.Pattern tagPattern = java.util.regex.Pattern.compile("\\[CHUYEN_KHOA:\\s*(.*?)\\]", java.util.regex.Pattern.CASE_INSENSITIVE);
+                            java.util.regex.Matcher matcher = tagPattern.matcher(fullText);
+                            String detectedSpecName = null;
+                            String cleanAdvice = fullText;
+                            if (matcher.find()) {
+                                detectedSpecName = matcher.group(1).trim();
+                                cleanAdvice = fullText.replace(matcher.group(0), "").trim();
+                            }
+                            return new ConsultationResult(detectedSpecName, cleanAdvice);
                         }
-                        return new ConsultationResult(detectedSpecName, cleanAdvice);
                     }
                 }
             } else {

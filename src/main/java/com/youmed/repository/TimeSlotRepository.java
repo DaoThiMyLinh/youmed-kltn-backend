@@ -14,6 +14,8 @@ public interface TimeSlotRepository extends JpaRepository<TimeSlot, Long> {
 
     List<TimeSlot> findByDoctorScheduleId(Long scheduleId);
 
+    long countByDoctorScheduleIdAndBookedTrue(Long scheduleId);
+
     List<TimeSlot> findByBookedFalse();
 
     @Query("SELECT ts FROM TimeSlot ts WHERE ts.doctorSchedule.doctor.id = :doctorId AND ts.doctorSchedule.workingDate = :date AND ts.doctorSchedule.status = 'APPROVED' ORDER BY ts.startDateTime ASC")

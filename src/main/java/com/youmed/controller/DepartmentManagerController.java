@@ -1,5 +1,7 @@
 package com.youmed.controller;
 
+import com.youmed.dto.request.BatchRejectScheduleRequest;
+import com.youmed.dto.request.BatchScheduleActionRequest;
 import com.youmed.dto.request.RejectScheduleRequest;
 import com.youmed.dto.response.DoctorResponse;
 import com.youmed.dto.response.DoctorScheduleResponse;
@@ -39,5 +41,41 @@ public class DepartmentManagerController {
             @PathVariable Long scheduleId,
             @Valid @RequestBody RejectScheduleRequest request) {
         return departmentManagerService.rejectSchedule(scheduleId, request);
+    }
+
+    @PutMapping("/schedules/{scheduleId}/approve-leave")
+    public DoctorScheduleResponse approveLeave(@PathVariable Long scheduleId) {
+        return departmentManagerService.approveLeave(scheduleId);
+    }
+
+    @PutMapping("/schedules/{scheduleId}/reject-leave")
+    public DoctorScheduleResponse rejectLeave(
+            @PathVariable Long scheduleId,
+            @Valid @RequestBody RejectScheduleRequest request) {
+        return departmentManagerService.rejectLeave(scheduleId, request);
+    }
+
+    @PutMapping("/schedules/batch-approve")
+    public List<DoctorScheduleResponse> batchApproveSchedules(
+            @Valid @RequestBody BatchScheduleActionRequest request) {
+        return departmentManagerService.batchApproveSchedules(request.getScheduleIds());
+    }
+
+    @PutMapping("/schedules/batch-reject")
+    public List<DoctorScheduleResponse> batchRejectSchedules(
+            @Valid @RequestBody BatchRejectScheduleRequest request) {
+        return departmentManagerService.batchRejectSchedules(request.getScheduleIds(), request.getReason());
+    }
+
+    @PutMapping("/schedules/batch-approve-leave")
+    public List<DoctorScheduleResponse> batchApproveLeave(
+            @Valid @RequestBody BatchScheduleActionRequest request) {
+        return departmentManagerService.batchApproveLeave(request.getScheduleIds());
+    }
+
+    @PutMapping("/schedules/batch-reject-leave")
+    public List<DoctorScheduleResponse> batchRejectLeave(
+            @Valid @RequestBody BatchRejectScheduleRequest request) {
+        return departmentManagerService.batchRejectLeave(request.getScheduleIds(), request.getReason());
     }
 }

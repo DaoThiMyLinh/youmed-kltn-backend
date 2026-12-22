@@ -3,5 +3,7 @@ package com.youmed.enums;
 public enum ScheduleStatus {
     PENDING,
     APPROVED,
-    REJECTED
+    REJECTED,
+    LEAVE_REQUESTED,
+    CANCELLED
 }
